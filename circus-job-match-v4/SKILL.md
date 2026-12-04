@@ -373,15 +373,68 @@ description: "【求人探し】転職者の書類・面談文字起こしから
 - 格納後、ユーザーに「本人のアドレスをフォルダに閲覧者として共有する」よう伝える
 
 #### 7-2-1. フレッド（Hreed）の社名を消す場合
-求人の内容はそのままにして、circus が自動で入れる紹介会社の情報だけを消す。
-- まず circus の「求人票を出力する」の画面に、自社情報（紹介会社名・担当者・ロゴ）を出さない設定があるか見る。あれば、それを使って出力する
-- なければ、ダウンロードしたPDFを編集する（PyMuPDF など）
-  - 消す対象：「Hreed」「フレッド」の社名（英字・カナ・法人格つきの表記すべて）、ロゴ画像、紹介会社としての住所・電話番号・メールアドレス・担当者名・許可番号
-  - 消すときは文字の上に白い四角を置くだけにせず、墨消し（redaction）を適用して、文字データそのものを消す。テキストをコピーすると社名が出てくる状態にしない
-  - 求人企業の社名・住所・仕事内容・条件など、求人の内容は消さない。消した場所に空白が目立つ場合も、内容を書き足したりしない
-- 確認：①PDFのテキストを抜き出して、上の社名・連絡先が1件も出てこないこと、②全ページを画像にして目で見て、ロゴや社名が残っていないこと、求人の内容が欠けていないこと
-- ファイル名・Drive のフォルダ名・00 の一覧ドキュメントにも、フレッド（Hreed）の名前を入れない
-- 7-3 の LINE・メールの文面を作る場合も、フレッドの社名を出してよいかをユーザーに確認する（同じ回答を使ってよいか一言聞く）
+circus には紹介会社の情報を出さずに出力する機能はない。ダウンロードしたPDFを加工する。
+
+**PDFのどこに入っているか**（2026年12月に23件で確認）
+- 紹介会社の情報は、PDFの最後にある「求人提供元 有料職業紹介事業者について」の欄にまとまっている。事業者名（Hreed株式会社）、有料職業紹介許可番号、苦情・個人情報・手数料・返戻金の窓口（電話番号・メールアドレス）など
+- それより前（仕事内容・条件・企業情報）には、Hreed の名前は出てこない
+- 欄の最後に、一般的な注意書き（「・本求人票に記載されている労働条件等の情報は…」「・本求人票には一般には公開されていない情報も…」）がある。これは求人票としての注意書きなので残す
+- シェアリング求人のPDFでは、この欄が提供元の紹介会社（例：株式会社クラス）の情報になっている。「消す」と言われたときは、シェアリング求人でもこの欄を消す（本人に別の紹介会社名が見えると混乱するため）
+
+**手順**
+1. 下のスクリプトを作業用フォルダに `remove_agency.py` として保存する（PyMuPDF が必要：`pip install --break-system-packages pymupdf`）
+2. PDFごとに `python3 -I remove_agency.py 入力.pdf 出力.pdf` を実行する。見出しから注意書きの手前までを、表の枠線ごと墨消しする（白い四角で隠すのではなく、文字データそのものを消す）。空になったページは削除する
+3. 出力が「OK … 注意書きあり」になることを確認する。「NG」や「見出しが見つからない」と出たら、そのPDFは格納せず、ユーザーに伝えて目で確認する（circus の書式が変わった可能性がある）
+4. 1件以上は最後のページを画像にして目で見て、紹介会社の欄が消えていること、企業情報の表や仕事内容が欠けていないことを確認する
+5. 格納するのは加工後のPDFだけ。ファイル名・Drive のフォルダ名・00 の一覧ドキュメントにも、フレッド（Hreed）の名前を入れない
+6. 7-3 の LINE・メールの文面を作る場合も、フレッドの社名を出してよいかをユーザーに確認する（同じ回答を使ってよいか一言聞く）
+
+```python
+"""circus の求人票PDFから、紹介会社（フレッド/Hreed）の情報欄を消す。
+「求人提供元 有料職業紹介事業者について」の見出しから、最後の注意書き
+（「・本求人票に記載されている労働条件…」）の手前までを、枠線ごと墨消しする。
+使い方: python3 -I remove_agency.py 入力.pdf 出力.pdf
+"""
+import sys, re
+import pymupdf
+
+HEADING = "求人提供元"
+NOTICE = "・本求人票に記載"
+CHECK = re.compile(r"(?i)hreed|フレッド|050-5893-0633|13-ユ-315119|info@hreed")
+
+src, dst = sys.argv[1], sys.argv[2]
+doc = pymupdf.open(src)
+
+def first_y(page, word):
+    hits = page.search_for(word)
+    return min(r.y0 for r in hits) if hits else None
+
+start = next(((i, first_y(p, HEADING)) for i, p in enumerate(doc) if first_y(p, HEADING) is not None), None)
+if not start:
+    sys.exit(f"NG 見出し「{HEADING}」が見つからない: {src}")
+
+for i in range(start[0], len(doc)):
+    page = doc[i]
+    top = start[1] - 4 if i == start[0] else 0
+    ny = first_y(page, NOTICE)
+    bottom = ny - 1 if ny is not None and ny > top else page.rect.height
+    page.add_redact_annot(pymupdf.Rect(0, top, page.rect.width, bottom), fill=(1, 1, 1))
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_REMOVE,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+    if ny is not None and ny > top:
+        break  # 注意書きより後ろは触らない
+
+for i in range(len(doc) - 1, -1, -1):  # 空になったページを消す
+    if not doc[i].get_text().strip() and not doc[i].get_images():
+        doc.delete_page(i)
+doc.save(dst, garbage=4, deflate=True)
+
+out = pymupdf.open(dst)
+text = "".join(p.get_text() for p in out)
+left = sorted(set(m.group() for m in CHECK.finditer(text)))
+print(("OK" if not left else "NG 残っている: " + ", ".join(left)), src.split("/")[-1],
+      f"{len(out)}ページ", "注意書きあり" if NOTICE in text else "注意書きなし")
+```
 
 ### 7-3. LINE・メールの文面作成
 - 文面は**コードブロックで出し**、そのままコピーして送れる形にする（メールは件名と本文を分ける）
